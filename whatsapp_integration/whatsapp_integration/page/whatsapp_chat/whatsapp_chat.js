@@ -199,6 +199,14 @@ frappe.pages["whatsapp-chat"].on_page_load = function (wrapper) {
 			return cleaned || "default";
 		}
 
+		normalize_phone_number(value) {
+			if (value == null) {
+				return "";
+			}
+			const digits = String(value).replace(/[^\d]/g, "");
+			return digits;
+		}
+
 		listen_realtime() {
 			frappe.realtime.on("whatsapp_incoming_message", (payload) => {
 				if (!payload || !payload.number) return;
@@ -623,22 +631,75 @@ subscribe_realtime_chat(session, jid, limit = PAGE_SIZE) {
 		}
 
 		load_whatsapp_contacts() {
-			const session = this.$sessionSelect.val() || null;
+			const reportFields = [
+				"name", // Contact name / title
+				"first_name",
+				"last_name",
+				"middle_name",
+				"mobile_no",
+				"phone",
+				"email_id",
+				"status",
+			];
+			const reportFilters = [
+				["Contact", "status", "!=", "Inactive"],
+			];
 			frappe.call({
-				method: "whatsapp_integration.api.chat.load_whatsapp_contacts",
-				args: { session },
+				method: "frappe.desk.reportview.get",
+				args: {
+					doctype: "Contact",
+					fields: JSON.stringify(reportFields),
+					filters: JSON.stringify(reportFilters),
+					order_by: "`tabContact`.modified desc",
+					page_length: 500,
+					start: 0,
+					view: "List",
+				},
 				freeze: true,
-				freeze_message: __("Loading contacts from WhatsApp..."),
+				freeze_message: __("Loading contacts from ERP..."),
 				callback: (r) => {
-					if (r.message && r.message.success && r.message.contacts) {
-						this.whatsappContacts = r.message.contacts;
-						this.render_contacts_list();
-					} else {
-						frappe.msgprint(__("Failed to load contacts from WhatsApp."));
-					}
+					const payload = r?.message || {};
+					const keys = Array.isArray(payload.keys) && payload.keys.length ? payload.keys : reportFields;
+					const rows = Array.isArray(payload.values) ? payload.values : [];
+					const contacts = [];
+					const seenNumbers = new Set();
+
+					rows.forEach((row) => {
+						const record = {};
+						row.forEach((value, idx) => {
+							const keyName = keys[idx] || reportFields[idx] || `col_${idx}`;
+							record[keyName] = value;
+						});
+
+						const rawNumber = record.mobile_no || record.phone || "";
+						const normalizedNumber = this.normalize_phone_number(rawNumber);
+						if (!normalizedNumber || seenNumbers.has(normalizedNumber)) {
+							return;
+						}
+						seenNumbers.add(normalizedNumber);
+
+						const displayName = [record.first_name, record.middle_name, record.last_name]
+							.filter(Boolean)
+							.join(" ")
+							.trim() || record.name || normalizedNumber;
+
+						contacts.push({
+							id: `${normalizedNumber}@s.whatsapp.net`,
+							number: normalizedNumber,
+							display_number: rawNumber || normalizedNumber,
+							name: displayName,
+							profilePicture: null,
+							contact_name: record.name,
+							email: record.email_id || null,
+							source: "erp_contact_list",
+						});
+					});
+
+					this.whatsappContacts = contacts;
+					this.render_contacts_list();
 				},
 				error: () => {
-					frappe.msgprint(__("Error loading contacts. Check Node service and device status."));
+					frappe.msgprint(__("Error loading contacts from ERP. Please check your connection and try again."));
 				},
 			});
 		}
@@ -653,17 +714,18 @@ subscribe_realtime_chat(session, jid, limit = PAGE_SIZE) {
 			this.$chatList.removeClass("empty-state").empty();
 			this.whatsappChats.forEach((chat) => {
 				const name = frappe.utils.escape_html(chat.name || chat.number || "");
-				const number = frappe.utils.escape_html(chat.number || "");
+				const normalizedNumber = frappe.utils.escape_html(chat.number || "");
+				const displayNumber = frappe.utils.escape_html(chat.display_number || chat.number || "");
 				const jid = chat.id || chat.number;
 				const isGroup = chat.isGroup || false;
 				const profilePic = chat.profilePicture || "";
 				
 				const thread = $(`
-					<div class="wa-chat-thread" data-jid="${jid}" data-number="${number}">
+					<div class="wa-chat-thread" data-jid="${jid}" data-number="${normalizedNumber}">
 						${profilePic ? `<img src="${profilePic}" alt="${name}" onerror="this.style.display='none'">` : ""}
 						<div class="wa-thread-info">
 							<strong>${name}</strong>
-							<small>${number} ${isGroup ? __("(Group)") : ""}</small>
+							<small>${displayNumber} ${isGroup ? __("(Group)") : ""}</small>
 						</div>
 					</div>
 				`);
@@ -684,16 +746,17 @@ subscribe_realtime_chat(session, jid, limit = PAGE_SIZE) {
 			this.$chatList.removeClass("empty-state").empty();
 			this.whatsappContacts.forEach((contact) => {
 				const name = frappe.utils.escape_html(contact.name || contact.number || "");
-				const number = frappe.utils.escape_html(contact.number || "");
+				const normalizedNumber = frappe.utils.escape_html(contact.number || "");
+				const displayNumber = frappe.utils.escape_html(contact.display_number || contact.number || "");
 				const jid = contact.id || contact.number;
 				const profilePic = contact.profilePicture || "";
 				
 				const thread = $(`
-					<div class="wa-chat-thread" data-jid="${jid}" data-number="${number}">
+					<div class="wa-chat-thread" data-jid="${jid}" data-number="${normalizedNumber}">
 						${profilePic ? `<img src="${profilePic}" alt="${name}" onerror="this.style.display='none'">` : ""}
 						<div class="wa-thread-info">
 							<strong>${name}</strong>
-							<small>${number}</small>
+							<small>${displayNumber}</small>
 						</div>
 					</div>
 				`);
@@ -723,12 +786,14 @@ subscribe_realtime_chat(session, jid, limit = PAGE_SIZE) {
 				filtered.push(...this.whatsappChats.filter(
 					(chat) => 
 						(chat.name && chat.name.toLowerCase().includes(searchLower)) ||
-						(chat.number && chat.number.includes(search))
+						(chat.number && chat.number.includes(search)) ||
+						(chat.display_number && chat.display_number.includes(search))
 				));
 			} else if (this.whatsappContacts.length) {
 				filtered.push(...this.whatsappContacts.filter(
 					(contact) => 
 						(contact.name && contact.name.toLowerCase().includes(searchLower)) ||
+						(contact.display_number && contact.display_number.includes(search)) ||
 						(contact.number && contact.number.includes(search))
 				));
 			}
@@ -737,17 +802,18 @@ subscribe_realtime_chat(session, jid, limit = PAGE_SIZE) {
 				this.$chatList.removeClass("empty-state").empty();
 				filtered.forEach((item) => {
 					const name = frappe.utils.escape_html(item.name || item.number || "");
-					const number = frappe.utils.escape_html(item.number || "");
+					const normalizedNumber = frappe.utils.escape_html(item.number || "");
+					const displayNumber = frappe.utils.escape_html(item.display_number || item.number || "");
 					const jid = item.id || item.number;
 					const isGroup = item.isGroup || false;
 					const profilePic = item.profilePicture || "";
 					
 					const thread = $(`
-						<div class="wa-chat-thread" data-jid="${jid}" data-number="${number}">
+						<div class="wa-chat-thread" data-jid="${jid}" data-number="${normalizedNumber}">
 							${profilePic ? `<img src="${profilePic}" alt="${name}" onerror="this.style.display='none'">` : ""}
 							<div class="wa-thread-info">
 								<strong>${name}</strong>
-								<small>${number} ${isGroup ? __("(Group)") : ""}</small>
+								<small>${displayNumber} ${isGroup ? __("(Group)") : ""}</small>
 							</div>
 						</div>
 					`);

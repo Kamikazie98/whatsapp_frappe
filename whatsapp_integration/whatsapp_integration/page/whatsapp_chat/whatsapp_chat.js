@@ -15,6 +15,7 @@ frappe.pages["whatsapp-chat"].on_page_load = function (wrapper) {
 	class ChatConsole {
 		constructor(page) {
 			this.page = page;
+			this.$body = null;
 			this.currentNumber = null;
 			this.currentJid = null;
 			this.beforeCursor = null;
@@ -46,8 +47,16 @@ frappe.pages["whatsapp-chat"].on_page_load = function (wrapper) {
 		}
 
 		make_layout() {
-			this.page.body.addClass("wa-chat-page");
-			this.page.body.html(
+			const $wrapper = this.page.wrapper ? $(this.page.wrapper) : null;
+			this.$body =
+				(this.page.body && this.page.body.length && this.page.body) ||
+				(this.page.main ? $(this.page.main) : null) ||
+				($wrapper ? $wrapper.find(".layout-main-section") : null);
+			if (!this.$body || !this.$body.length) {
+				this.$body = $wrapper || $("body");
+			}
+			this.$body.addClass("wa-chat-page");
+			this.$body.html(
 				`<div class="wa-chat-container">
 					<div class="wa-chat-sidebar">
 						<div class="wa-session-picker">
@@ -95,14 +104,14 @@ frappe.pages["whatsapp-chat"].on_page_load = function (wrapper) {
 				</div>`
 			);
 
-			this.$sidebar = this.page.body.find(".wa-chat-sidebar");
-			this.$chatList = this.page.body.find(".wa-chat-list");
-			this.$sessionSelect = this.page.body.find(".wa-session-select");
-			this.$numberInput = this.page.body.find(".wa-chat-number");
-			this.$history = this.page.body.find(".wa-chat-history");
-			this.$messageBox = this.page.body.find(".wa-message-box");
-			this.$loadMoreBtn = this.page.body.find(".wa-load-older");
-			this.$headerSession = this.page.body.find(".wa-header-session");
+			this.$sidebar = this.$body.find(".wa-chat-sidebar");
+			this.$chatList = this.$body.find(".wa-chat-list");
+			this.$sessionSelect = this.$body.find(".wa-session-select");
+			this.$numberInput = this.$body.find(".wa-chat-number");
+			this.$history = this.$body.find(".wa-chat-history");
+			this.$messageBox = this.$body.find(".wa-message-box");
+			this.$loadMoreBtn = this.$body.find(".wa-load-older");
+			this.$headerSession = this.$body.find(".wa-header-session");
 		}
 
 		inject_styles() {
@@ -142,13 +151,13 @@ frappe.pages["whatsapp-chat"].on_page_load = function (wrapper) {
 		}
 
 		bind_events() {
-			this.page.body.find(".wa-load-thread").on("click", () => this.load_thread(true));
+			this.$body.find(".wa-load-thread").on("click", () => this.load_thread(true));
 			this.$loadMoreBtn.on("click", () => this.load_thread(false));
 			
-			this.page.body.find(".wa-load-chats").on("click", () => this.load_whatsapp_chats());
-			this.page.body.find(".wa-load-contacts").on("click", () => this.load_whatsapp_contacts());
+			this.$body.find(".wa-load-chats").on("click", () => this.load_whatsapp_chats());
+			this.$body.find(".wa-load-contacts").on("click", () => this.load_whatsapp_contacts());
 
-			this.page.body.on("click", ".wa-chat-thread", (e) => {
+			this.$body.on("click", ".wa-chat-thread", (e) => {
 				const rawJid = e.currentTarget.dataset.jid || "";
 				const rawNumber = e.currentTarget.dataset.number || "";
 				if (!rawJid && !rawNumber) return;
@@ -170,9 +179,9 @@ frappe.pages["whatsapp-chat"].on_page_load = function (wrapper) {
 				}
 			});
 
-			this.page.body.find(".wa-send").on("click", () => this.send_message());
+			this.$body.find(".wa-send").on("click", () => this.send_message());
 
-			this.page.body.find(".wa-search-input").on("keyup", (e) => {
+			this.$body.find(".wa-search-input").on("keyup", (e) => {
 				clearTimeout(this.searchDebounce);
 				this.searchDebounce = setTimeout(() => {
 					this.filter_chats(e.currentTarget.value);

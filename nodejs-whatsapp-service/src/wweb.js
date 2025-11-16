@@ -89,13 +89,16 @@ export async function startSession(sessionId) {
   return 'Session started';
 }
 
-export async function sendMessage(sessionId, to, message) {
+export async function sendMessage(sessionId, to, message, media) {
   const sid = normalizeSessionId(sessionId);
   const client = sessions.get(sid);
   if (!client || !ready.has(sid)) throw new Error('Session not found. Please scan QR code first.');
+  if (media) {
+    throw new Error('Media sending is not supported when using the whatsapp-web.js engine.');
+  }
   const jid = to.includes('@') ? to : `${to}@c.us`;
   const res = await client.sendMessage(jid, message);
-  return { success: true, messageId: res.id.id, to, message, timestamp: new Date().toISOString() };
+  return { success: true, session: sid, messageId: res.id.id, to, message, timestamp: new Date().toISOString() };
 }
 
 export function getSessionStatus(sessionId) {

@@ -11,6 +11,7 @@ frappe.pages["whatsapp-chat"].on_page_load = function (wrapper) {
 
 (function () {
 	const PAGE_SIZE = 40;
+	const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024; // 10 MB
 
 	class ChatConsole {
 		constructor(page) {
@@ -37,6 +38,8 @@ frappe.pages["whatsapp-chat"].on_page_load = function (wrapper) {
 			this.historyFallbackContext = null;
 			this.wsSessionId = null;
 			this.wsJid = null;
+			this.pendingAttachment = null;
+			this.pendingAttachmentMeta = null;
 
 			this.make_layout();
 			this.inject_styles();
@@ -96,7 +99,14 @@ frappe.pages["whatsapp-chat"].on_page_load = function (wrapper) {
 							<textarea class="form-control wa-message-box" rows="3" placeholder="${__(
 								"Type message and press Ctrl+Enter to send"
 							)}"></textarea>
+							<div class="wa-attachment-preview d-none"></div>
 							<div class="wa-input-actions">
+								<div class="wa-attachment-controls">
+									<button type="button" class="btn btn-sm btn-outline-secondary wa-attach">
+										${__("Attach")}
+									</button>
+									<input type="file" class="wa-attachment-input d-none" accept="image/*,video/*,audio/*,application/pdf,application/msword,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/zip" />
+								</div>
 								<button class="btn btn-primary wa-send">${__("Send")}</button>
 							</div>
 						</div>
@@ -112,6 +122,8 @@ frappe.pages["whatsapp-chat"].on_page_load = function (wrapper) {
 			this.$messageBox = this.$body.find(".wa-message-box");
 			this.$loadMoreBtn = this.$body.find(".wa-load-older");
 			this.$headerSession = this.$body.find(".wa-header-session");
+			this.$attachmentInput = this.$body.find(".wa-attachment-input");
+			this.$attachmentPreview = this.$body.find(".wa-attachment-preview");
 		}
 
 		inject_styles() {
@@ -141,11 +153,20 @@ frappe.pages["whatsapp-chat"].on_page_load = function (wrapper) {
 				.wa-chat-search input { width:100%; }
 				.wa-load-older { align-self:center; margin:0.4rem 0; }
 				.wa-message-box { resize:vertical; min-height:90px; }
-				.wa-input-actions { text-align:right; margin-top:.5rem; }
+				.wa-input-actions { margin-top:.5rem; display:flex; align-items:center; justify-content:space-between; gap:.75rem; flex-wrap:wrap; }
+				.wa-attachment-controls { display:flex; align-items:center; gap:.5rem; }
 				.wa-load-actions { display:flex; gap:.5rem; margin-bottom:1rem; }
 				.wa-load-actions button { flex:1; }
 				.wa-chat-thread img { width:40px; height:40px; border-radius:50%; margin-right:.5rem; float:left; }
 				.wa-chat-thread .wa-thread-info { overflow:hidden; }
+				.wa-attachment-preview { margin-top:.75rem; border:1px dashed var(--border-color); padding:.5rem; border-radius:.4rem; display:flex; align-items:center; gap:.75rem; background:#fff; }
+				.wa-attachment-preview.d-none { display:none !important; }
+				.wa-attachment-chip { display:flex; align-items:center; gap:.75rem; width:100%; }
+				.wa-attachment-chip img { width:64px; height:64px; object-fit:cover; border-radius:.4rem; border:1px solid #ddd; }
+				.wa-attachment-icon { font-size:1.5rem; color:#6c757d; }
+				.wa-attachment-meta strong { display:block; }
+				.wa-attachment-meta small { display:block; color:#6c757d; }
+				.wa-remove-attachment { font-size:1.2rem; line-height:1; padding:0 .25rem; }
 			`;
 			document.head.appendChild(style);
 		}
@@ -186,6 +207,18 @@ frappe.pages["whatsapp-chat"].on_page_load = function (wrapper) {
 				this.searchDebounce = setTimeout(() => {
 					this.filter_chats(e.currentTarget.value);
 				}, 300);
+			});
+
+			this.$body.find(".wa-attach").on("click", (e) => {
+				e.preventDefault();
+				this.$attachmentInput.trigger("click");
+			});
+
+			this.$attachmentInput.on("change", (e) => this.handle_attachment_selection(e));
+
+			this.$attachmentPreview.on("click", ".wa-remove-attachment", (e) => {
+				e.preventDefault();
+				this.clear_attachment();
 			});
 		}
 
@@ -1036,18 +1069,121 @@ subscribe_realtime_chat(session, jid, limit = PAGE_SIZE) {
 			this.$history.stop().animate({ scrollTop: this.$history[0].scrollHeight }, 300);
 		}
 
+		handle_attachment_selection(event) {
+			const file = event?.target?.files?.[0];
+			if (!file) {
+				this.clear_attachment();
+				return;
+			}
+			if (file.size > MAX_ATTACHMENT_SIZE) {
+				const limitMb = (MAX_ATTACHMENT_SIZE / (1024 * 1024)).toFixed(1).replace(/\.0$/, "");
+				frappe.msgprint(
+					__("Attachment is too large. Maximum allowed size is {0} MB.", [limitMb])
+				);
+				this.clear_attachment();
+				return;
+			}
+			const reader = new FileReader();
+			reader.onload = () => {
+				const result = reader.result || "";
+				const base64 = result.includes(",") ? result.split(",").pop() : "";
+				if (!base64) {
+					frappe.msgprint(__("Failed to read selected file. Please try another file."));
+					this.clear_attachment();
+					return;
+				}
+				const mimetype = file.type || "application/octet-stream";
+				this.pendingAttachment = {
+					filename: file.name,
+					mimetype,
+					size: file.size,
+					data: base64,
+				};
+				this.pendingAttachmentMeta = {
+					filename: file.name,
+					mimetype,
+					size: file.size,
+					previewUrl: result,
+				};
+				this.render_attachment_preview();
+			};
+			reader.onerror = () => {
+				frappe.msgprint(__("Failed to read selected file. Please try again."));
+				this.clear_attachment();
+			};
+			reader.readAsDataURL(file);
+		}
+
+		render_attachment_preview() {
+			if (!this.pendingAttachmentMeta) {
+				this.$attachmentPreview.addClass("d-none").empty();
+				return;
+			}
+			const { filename, mimetype, size, previewUrl } = this.pendingAttachmentMeta;
+			const safeName = frappe.utils.escape_html(filename || __("Attachment"));
+			const readableSize = this.format_file_size(size);
+			const isImage = (mimetype || "").startsWith("image/");
+			const previewContent = isImage && previewUrl
+				? `<img src="${previewUrl}" alt="${safeName}">`
+				: `<span class="wa-attachment-icon" aria-hidden="true">&#128206;</span>`;
+
+			this.$attachmentPreview
+				.removeClass("d-none")
+				.html(`
+					<div class="wa-attachment-chip">
+						${previewContent}
+						<div class="wa-attachment-meta">
+							<strong>${safeName}</strong>
+							<small>${readableSize}</small>
+						</div>
+						<button type="button" class="btn btn-link text-danger wa-remove-attachment" title="${__(
+							"Remove attachment"
+						)}">&times;</button>
+					</div>
+				`);
+		}
+
+		clear_attachment() {
+			this.pendingAttachment = null;
+			this.pendingAttachmentMeta = null;
+			this.$attachmentInput.val("");
+			this.$attachmentPreview.addClass("d-none").empty();
+		}
+
+		format_file_size(bytes) {
+			if (bytes == null || Number.isNaN(bytes)) return "";
+			const units = ["B", "KB", "MB", "GB"];
+			let value = Number(bytes);
+			let unitIndex = 0;
+			while (value >= 1024 && unitIndex < units.length - 1) {
+				value /= 1024;
+				unitIndex += 1;
+			}
+			const formatted = value >= 10 || value % 1 === 0 ? value.toFixed(0) : value.toFixed(1);
+			return `${formatted} ${units[unitIndex]}`;
+		}
+
 		send_message() {
 			const number = (this.$numberInput.val() || "").trim();
 			const message = (this.$messageBox.val() || "").trim();
-			if (!number || !message) {
-				frappe.msgprint(__("Number and message are required."));
+			const hasAttachment = Boolean(this.pendingAttachment && this.pendingAttachment.data);
+			if (!number) {
+				frappe.msgprint(__("Phone number is required."));
+				return;
+			}
+			if (!message && !hasAttachment) {
+				frappe.msgprint(__("Type a message or attach a file/photo before sending."));
 				return;
 			}
 			const session = this.$sessionSelect.val() || null;
+			const args = { number, message, session };
+			if (hasAttachment) {
+				args.attachment = { ...this.pendingAttachment };
+			}
 
 			frappe.call({
 				method: "whatsapp_integration.api.chat.send_chat_message",
-				args: { number, message, session },
+				args,
 				freeze: true,
 				freeze_message: __("Sending WhatsApp message..."),
 				callback: (r) => {
@@ -1056,9 +1192,11 @@ subscribe_realtime_chat(session, jid, limit = PAGE_SIZE) {
 						this.append_message(log);
 					}
 					this.$messageBox.val("");
+					this.clear_attachment();
 				},
 				error: () => {
 					frappe.msgprint(__("Failed to send message. Check Node service and device status."));
+					// Keep attachment so user can retry
 				},
 			});
 		}

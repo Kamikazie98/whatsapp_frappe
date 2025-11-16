@@ -25,7 +25,7 @@ import { startSession, sendMessage, getQR, getSessionStatus, listSessions, reset
 import config from './config.js';
 
 const app = express();
-app.use(bodyParser.json());
+app.use(bodyParser.json({ limit: '20mb' }));
 
 function normalizeSessionId(id) {
   return String(id || 'default').replace(/[^0-9A-Za-z_\-]/g, '');
@@ -61,8 +61,8 @@ app.get('/qr/:session', async (req, res) => {
 
 app.post('/sendMessage', async (req, res) => {
   try {
-    const { session, to, message } = req.body;
-    const result = await sendMessage(session || 'default', to, message);
+    const { session, to, message, media } = req.body;
+    const result = await sendMessage(session || 'default', to, message, media);
     res.json(result);
   } catch (error) {
     res.status(500).json({ error: error.message });

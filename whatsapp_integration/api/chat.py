@@ -1,3 +1,4 @@
+import json
 import frappe
 from frappe import _
 from frappe.utils import now
@@ -30,15 +31,46 @@ def _serialize_log(doc, extra=None):
     return payload
 
 
+def _parse_attachment(payload):
+    """Return normalized attachment dict or None."""
+    if not payload:
+        return None
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except Exception:
+            return None
+    if not isinstance(payload, dict):
+        return None
+
+    data = payload.get("data")
+    if not data:
+        return None
+
+    filename = payload.get("filename") or payload.get("name") or "attachment.bin"
+    mimetype = payload.get("mimetype") or payload.get("type") or "application/octet-stream"
+    size = payload.get("size")
+
+    return {
+        "data": data,
+        "filename": filename,
+        "mimetype": mimetype,
+        "size": size,
+    }
+
+
 @frappe.whitelist()
-def send_chat_message(number, message, session=None):
+def send_chat_message(number, message=None, session=None, attachment=None):
     """Send a WhatsApp message using the Node (Unofficial) service and log it."""
     _ensure_unofficial_mode()
 
     number = (number or "").strip()
     message = (message or "").strip()
-    if not number or not message:
-        frappe.throw(_("Phone number and message are required."))
+    attachment_payload = _parse_attachment(attachment)
+    if not number:
+        frappe.throw(_("Phone number is required."))
+    if not message and not attachment_payload:
+        frappe.throw(_("Please enter a message or attach a file."))
 
     session_value = (session or "").strip() or None
     device_name = resolve_device_name(session_value)
@@ -46,10 +78,17 @@ def send_chat_message(number, message, session=None):
     # Auto-detect party type and name based on phone number
     party_type, party_name = find_party_by_number(number)
 
+    attachment_label = None
+    if attachment_payload:
+        attachment_label = _("Attachment: {0}").format(attachment_payload.get("filename"))
+    log_message = message or ""
+    if attachment_label:
+        log_message = f"{log_message}\n{attachment_label}" if log_message else attachment_label
+
     log_doc = frappe.get_doc({
         "doctype": "WhatsApp Message Log",
         "number": number,
-        "message": message,
+        "message": log_message,
         "direction": "Out",
         "status": "Sending",
         "device": device_name,
@@ -58,8 +97,15 @@ def send_chat_message(number, message, session=None):
     })
     log_doc.insert(ignore_permissions=True)
 
+    text_payload = message if message else None
+
     try:
-        result = send_unofficial(number, message, session_id=session_value or device_name)
+        result = send_unofficial(
+            number,
+            text_payload,
+            session_id=session_value or device_name,
+            media=attachment_payload,
+        )
         session_used = (result.get("session") if isinstance(result, dict) else None) or session_value or device_name
         resolved_device = resolve_device_name(session_used)
         if resolved_device and not log_doc.device:
@@ -72,7 +118,14 @@ def send_chat_message(number, message, session=None):
         if active_device:
             mark_device_active(active_device, status="Connected")
 
-        payload = _serialize_log(log_doc, {"session": session_used})
+        extra = {"session": session_used}
+        if attachment_payload:
+            extra["attachment"] = {
+                "filename": attachment_payload.get("filename"),
+                "mimetype": attachment_payload.get("mimetype"),
+                "size": attachment_payload.get("size"),
+            }
+        payload = _serialize_log(log_doc, extra)
         frappe.publish_realtime(
             "whatsapp_chat_update",
             payload,
@@ -86,7 +139,14 @@ def send_chat_message(number, message, session=None):
         log_doc.status = "Failed"
         log_doc.error_message = str(exc)
         log_doc.save(ignore_permissions=True)
-        payload = _serialize_log(log_doc, {"session": session_value or device_name})
+        extra = {"session": session_value or device_name}
+        if attachment_payload:
+            extra["attachment"] = {
+                "filename": attachment_payload.get("filename"),
+                "mimetype": attachment_payload.get("mimetype"),
+                "size": attachment_payload.get("size"),
+            }
+        payload = _serialize_log(log_doc, extra)
         frappe.publish_realtime(
             "whatsapp_chat_update",
             payload,

@@ -95,11 +95,8 @@ def _session_not_ready_message(session_label, node_status):
         return f"Session '{session_label}' is reported as '{node_status}'. Please re-link the device."
     return f"Session '{session_label}' is not connected. Please scan the QR code again."
 
-def send_unofficial(number, message, session_id=None):
-    """Send message via Node.js WhatsApp service using a connected device session.
-
-    `number` is the recipient. We auto-select a connected WhatsApp Device as session.
-    """
+def send_unofficial(number, message=None, session_id=None, media=None):
+    """Send text or media message via Node.js WhatsApp service using a connected device session."""
     try:
         device_name = None
         session_to_use = None
@@ -139,7 +136,11 @@ def send_unofficial(number, message, session_id=None):
             device_name = device["name"]
 
         base = "http://127.0.0.1:8001"
-        payload = {"session": session_to_use, "to": number, "message": message}
+        payload = {"session": session_to_use, "to": number}
+        if message is not None:
+            payload["message"] = message
+        if media:
+            payload["media"] = media
         try:
             resp = requests.post(
                 f"{base}/sendMessage",

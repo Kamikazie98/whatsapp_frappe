@@ -159,6 +159,94 @@ function extractMessageText(msg) {
   );
 }
 
+function normalizeOutgoingAttachment(media) {
+  if (!media) return null;
+  let payload = media;
+  if (typeof payload === "string") {
+    try {
+      payload = JSON.parse(payload);
+    } catch (err) {
+      console.warn("Failed parsing attachment payload:", err.message);
+      return null;
+    }
+  }
+  if (typeof payload !== "object") {
+    return null;
+  }
+  let data = payload.data || payload.base64 || payload.content;
+  if (typeof data !== "string") {
+    return null;
+  }
+  let normalizedData = data.trim();
+  if (!normalizedData) {
+    return null;
+  }
+  if (normalizedData.startsWith("data:")) {
+    const commaIdx = normalizedData.indexOf(",");
+    if (commaIdx !== -1) {
+      normalizedData = normalizedData.slice(commaIdx + 1);
+    }
+  }
+  normalizedData = normalizedData.replace(/\s/g, "");
+  if (!normalizedData) {
+    return null;
+  }
+  return {
+    data: normalizedData,
+    filename: payload.filename || payload.name || `attachment-${Date.now()}`,
+    mimetype: payload.mimetype || payload.type || "application/octet-stream",
+    size: payload.size,
+  };
+}
+
+function buildOutgoingMessagePayload(text, media) {
+  const caption = typeof text === "string" ? text.trim() : "";
+  const attachment = normalizeOutgoingAttachment(media);
+  if (!attachment) {
+    if (!caption) {
+      throw new Error("Message text is required when no attachment is provided.");
+    }
+    return {
+      content: { text: caption },
+      description: caption,
+      mediaType: null,
+    };
+  }
+  let buffer;
+  try {
+    buffer = Buffer.from(attachment.data, "base64");
+  } catch (err) {
+    throw new Error("Attachment payload is invalid base64 data.");
+  }
+  if (!buffer || !buffer.length) {
+    throw new Error("Attachment payload is empty.");
+  }
+  const mime = String(attachment.mimetype || "application/octet-stream");
+  const lowerMime = mime.toLowerCase();
+  const fileName = attachment.filename || `attachment-${Date.now()}`;
+  let content = {};
+  let mediaType = "document";
+  if (lowerMime.startsWith("image/")) {
+    content = { image: buffer, caption: caption || undefined, mimetype: mime, fileName };
+    mediaType = "image";
+  } else if (lowerMime.startsWith("video/")) {
+    content = { video: buffer, caption: caption || undefined, mimetype: mime, fileName };
+    mediaType = "video";
+  } else if (lowerMime.startsWith("audio/")) {
+    content = { audio: buffer, mimetype: mime, ptt: false };
+    mediaType = "audio";
+  } else {
+    content = { document: buffer, mimetype: mime, fileName, caption: caption || undefined };
+    mediaType = "document";
+  }
+  const fallback = caption || `[${mediaType.toUpperCase()}] ${fileName}`;
+  return {
+    content,
+    description: fallback,
+    mediaType,
+  };
+}
+
 function rememberMessage(sid, msg) {
   if (!msg?.message) return null;
   const canonical = canonicalChatJid(msg.key?.remoteJid, msg.key?.senderPn);
@@ -394,7 +482,7 @@ export async function startSession(sessionId) {
   }
 }
 
-export async function sendMessage(sessionId, to, message) {
+export async function sendMessage(sessionId, to, message, media) {
   const sid = normalizeSessionId(sessionId);
   const sock = sessions[sid];
   if (!sock) {
@@ -405,14 +493,17 @@ export async function sendMessage(sessionId, to, message) {
   }
   try {
     const phoneNumber = to.includes("@") ? to : `${to}@s.whatsapp.net`;
-    const result = await sock.sendMessage(phoneNumber, { text: message });
-    console.log(`Message sent to ${to}: ${message}`);
+    const payload = buildOutgoingMessagePayload(message, media);
+    const result = await sock.sendMessage(phoneNumber, payload.content);
+    const mediaLabel = payload.mediaType ? ` [${payload.mediaType}]` : "";
+    console.log(`Message sent to ${to}${mediaLabel}: ${payload.description}`);
     return {
       success: true,
       session: sid,
       messageId: result.key.id,
       to: to,
-      message: message,
+      message: payload.description,
+      mediaType: payload.mediaType,
       timestamp: new Date().toISOString(),
     };
   } catch (error) {

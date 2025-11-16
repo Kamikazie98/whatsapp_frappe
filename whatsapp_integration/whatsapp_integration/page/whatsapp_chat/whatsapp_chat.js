@@ -738,7 +738,7 @@ subscribe_realtime_chat(session, jid, limit = PAGE_SIZE) {
 						</div>
 					</div>
 				`);
-				if (jid === this.currentJid || number === this.currentNumber) {
+				if (jid === this.currentJid || normalizedNumber === this.currentNumber) {
 					thread.addClass("active");
 				}
 				this.$chatList.append(thread);
@@ -769,7 +769,7 @@ subscribe_realtime_chat(session, jid, limit = PAGE_SIZE) {
 						</div>
 					</div>
 				`);
-				if (jid === this.currentJid || number === this.currentNumber) {
+				if (jid === this.currentJid || normalizedNumber === this.currentNumber) {
 					thread.addClass("active");
 				}
 				this.$chatList.append(thread);
@@ -826,7 +826,7 @@ subscribe_realtime_chat(session, jid, limit = PAGE_SIZE) {
 							</div>
 						</div>
 					`);
-					if (jid === this.currentJid || number === this.currentNumber) {
+					if (jid === this.currentJid || normalizedNumber === this.currentNumber) {
 						thread.addClass("active");
 					}
 					this.$chatList.append(thread);
